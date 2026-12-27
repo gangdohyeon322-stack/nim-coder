@@ -143,21 +143,30 @@ class OpenAICompatProvider implements Provider {
     return response.data.map((m) => m.id);
   }
 
+  private extractText(content: string | import('../types.ts').ContentBlock[]): string {
+    if (typeof content === 'string') return content;
+    return content
+      .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+      .map((b) => b.text)
+      .join('');
+  }
+
   private convertMessages(messages: ChatRequest['messages']): OpenAI.ChatCompletionMessageParam[] {
     return messages.map((msg): OpenAI.ChatCompletionMessageParam => {
+      const text = this.extractText(msg.content);
       if (msg.role === 'system') {
-        return { role: 'system', content: msg.content };
+        return { role: 'system', content: text };
       }
       if (msg.role === 'user') {
-        return { role: 'user', content: msg.content };
+        return { role: 'user', content: text };
       }
       if (msg.role === 'assistant') {
         const result: OpenAI.ChatCompletionMessageParam = {
           role: 'assistant',
-          content: msg.content || null,
+          content: text || null,
         };
         if (msg.toolCalls && msg.toolCalls.length > 0) {
-          result.tool_calls = msg.toolCalls.map((tc) => ({
+          (result as OpenAI.ChatCompletionAssistantMessageParam).tool_calls = msg.toolCalls.map((tc) => ({
             id: tc.id,
             type: 'function' as const,
             function: {
@@ -171,7 +180,7 @@ class OpenAICompatProvider implements Provider {
       if (msg.role === 'tool') {
         return {
           role: 'tool',
-          content: msg.content,
+          content: text,
           tool_call_id: msg.toolCallId || '',
         };
       }

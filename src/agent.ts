@@ -1,17 +1,19 @@
-import type { InternalMessage, ToolCall, AgentEvent, ToolContext, ApprovalRequest } from './types.ts';
+import type { InternalMessage, ToolCall, AgentEvent, ToolContext, ApprovalRequest, RuntimeState } from './types.ts';
 import { LLMClient } from './llm.ts';
 import { createToolRegistry } from './tools/index.ts';
 import { createLoopGuard, checkLoop } from './loop-guard.ts';
 import { buildSystemPrompt } from './prompts.ts';
 import { SubagentPool } from './subagent.ts';
+import { evaluatePermission, extractPatternKey } from './permissions.ts';
 import type { NimCoderConfig } from './config.ts';
 
 export interface RunOptions {
   requestApproval?: (req: ApprovalRequest) => Promise<boolean>;
-  needsApproval?: (toolName: string, args: Record<string, unknown>) => boolean;
   undo?: import('./undo.ts').UndoManager;
   currentProvider?: string;
   currentModel?: string;
+  runtimeState?: RuntimeState;
+  sessionAutoApproved?: Set<string>;
 }
 
 export interface AgentOptions {
@@ -130,18 +132,80 @@ export class Agent {
       args,
     });
 
-    // Determine if this tool call needs approval
-    const shouldApprove = runOptions.needsApproval
-      ? runOptions.needsApproval(toolCall.name, args)
-      : this.config.approval !== 'auto';
+    // Get tool metadata
+    const toolDef = this.tools.get(toolCall.name);
+    const metadata = toolDef?.metadata || { readOnly: false, risk: 'high' as const, source: 'builtin' as const };
+
+    // Build runtime state
+    const runtimeState: RuntimeState = runOptions.runtimeState || {
+      approvalMode: this.config.approval,
+      planMode: false,
+    };
+
+    // Evaluate permission using the unified policy layer
+    const sessionAutoApproved = runOptions.sessionAutoApproved || new Set<string>();
+    const permission = evaluatePermission(
+      toolCall.name,
+      args,
+      metadata,
+      runtimeState,
+      this.config,
+      sessionAutoApproved,
+      process.cwd()
+    );
+
+    // If blocked, return error immediately
+    if (permission === 'block') {
+      const reason = runtimeState.planMode && !metadata.readOnly
+        ? 'Blocked by plan mode (write tools disabled)'
+        : 'Blocked by permission policy';
+      this.onEvent?.({
+        type: 'toolEnd',
+        name: toolCall.name,
+        result: `Error: ${reason}`,
+        isError: true,
+      });
+      return {
+        role: 'tool',
+        toolCallId: toolCall.id,
+        name: toolCall.name,
+        content: `Error: ${reason}`,
+      };
+    }
+
+    // If ask, request approval
+    let approved = true;
+    if (permission === 'ask' && runOptions.requestApproval) {
+      approved = await runOptions.requestApproval({
+        tool: toolCall.name,
+        args,
+        preview: `${toolCall.name}: ${JSON.stringify(args).slice(0, 200)}`,
+      });
+
+      // If approved with 'a' (session), add to sessionAutoApproved
+      // The TUI handles this — we just get true/false here
+    }
+
+    if (!approved) {
+      this.onEvent?.({
+        type: 'toolEnd',
+        name: toolCall.name,
+        result: 'User declined',
+        isError: true,
+      });
+      return {
+        role: 'tool',
+        toolCallId: toolCall.id,
+        name: toolCall.name,
+        content: 'User declined to run this tool',
+      };
+    }
 
     const ctx: ToolContext = {
       cwd: process.cwd(),
-      approvalMode: this.config.approval,
+      runtimeState,
       onEvent: this.onEvent,
-      requestApproval: shouldApprove && runOptions.requestApproval
-        ? runOptions.requestApproval
-        : async () => true,
+      requestApproval: runOptions.requestApproval,
       signal: this.signal,
       subagentPool: this.subagentPool,
       undo: runOptions.undo,
@@ -150,7 +214,7 @@ export class Agent {
     };
 
     try {
-      // Check for loops (args already parsed above)
+      // Check for loops
       const loopCheck = checkLoop(this.loopGuard, toolCall.name, args, null);
       if (loopCheck.shouldStop) {
         this.onEvent?.({

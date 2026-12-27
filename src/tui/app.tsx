@@ -1,8 +1,10 @@
-// Main Ink TUI application with real approval prompts, per-turn session save, and undo integration.
+// Main Ink TUI application with 4-level approval modes, Shift+Tab cycling,
+// bypass warning, persistent allow rules (p), and per-turn session save.
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { render, Text, Box, useInput, useApp } from 'ink';
-import type { InternalMessage, AgentEvent, ApprovalRequest } from '../types.ts';
+import chalk from 'chalk';
+import type { InternalMessage, AgentEvent, ApprovalRequest, ApprovalMode, RuntimeState } from '../types.ts';
 import type { NimCoderConfig } from '../config.ts';
 import { Agent } from '../agent.ts';
 import { UndoManager } from '../undo.ts';
@@ -10,23 +12,18 @@ import { SubagentPool } from '../subagent.ts';
 import { executeCommand, type CommandContext } from '../commands.ts';
 import { expandAtReferences } from '../context.ts';
 import { saveSession, type Session } from '../session.ts';
+import { saveConfig } from '../config.ts';
+import { extractPatternKey } from '../permissions.ts';
 
 // --- Approval state ---
 interface PendingApproval {
   req: ApprovalRequest;
-  resolve: (approved: boolean) => void;
+  resolve: (approved: boolean, persist?: boolean) => void;
 }
 
-// --- Tools that require approval when not in auto mode ---
-const WRITE_TOOLS = new Set(['write_file', 'edit_file']);
-
-// Dangerous git patterns that always require approval (even in auto mode)
-const DANGEROUS_GIT =
-  /git\s+(reset\s+--hard|push\s+--force|push\s+-f|push\s+--force-with-lease|clean\s+-fd|checkout\s+--|restore|branch\s+-D|rebase|push\s+--delete)\b/i;
-
-// Read-only git commands that never need approval
-const READONLY_GIT =
-  /^git\s+(status|diff|log|show|blame|remote|ls-files|branch(-v)?|tag(-l)?|config\s+--get|rev-parse|describe|shortlog|whatchanged)\b/i;
+// Mode cycle for Shift+Tab: ask -> auto-edit -> auto -> plan -> ask
+// (bypass is excluded from cycling)
+const MODE_CYCLE: ApprovalMode[] = ['ask', 'auto-edit', 'auto'];
 
 interface AppProps {
   config: NimCoderConfig;
@@ -44,9 +41,13 @@ export function App({ config, initialHistory, session, onExit }: AppProps) {
   const [statusLine, setStatusLine] = useState('');
   const [showCursor, setShowCursor] = useState(true);
 
+  // Runtime state (approval mode + plan mode)
+  const [approvalMode, setApprovalMode] = useState<ApprovalMode>(config.approval);
+  const [planMode, setPlanMode] = useState(false);
+
   // Approval state
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
-  const autoApprovedTools = useRef<Set<string>>(new Set());
+  const sessionAutoApproved = useRef<Set<string>>(new Set());
 
   const undoManager = useRef(new UndoManager());
   const subagentPool = useRef(new SubagentPool(config));
@@ -57,59 +58,31 @@ export function App({ config, initialHistory, session, onExit }: AppProps) {
   const currentProvider = config.profiles[config.activeProfile]?.provider || 'nim';
   const currentModel = config.model || config.profiles[config.activeProfile]?.model || '';
 
-  // --- Approval request handler (passed to agent via ToolContext) ---
+  const runtimeState: RuntimeState = { approvalMode, planMode };
+
+  // --- Approval request handler ---
   const requestApproval = useCallback(
     (req: ApprovalRequest): Promise<boolean> => {
       return new Promise((resolve) => {
-        setPendingApproval({ req, resolve });
+        setPendingApproval({
+          req,
+          resolve: (approved: boolean, persist?: boolean) => {
+            if (persist && approved) {
+              // Save pattern to config.permissions.allow
+              const pattern = extractPatternKey(req.tool, req.args);
+              if (!config.permissions) config.permissions = { allow: [], ask: [], deny: [] };
+              if (!config.permissions.allow) config.permissions.allow = [];
+              if (!config.permissions.allow.includes(pattern)) {
+                config.permissions.allow.push(pattern);
+                saveConfig(config);
+              }
+            }
+            resolve(approved);
+          },
+        });
       });
     },
-    []
-  );
-
-  // --- Decide if a tool call needs approval ---
-  const needsApproval = useCallback(
-    (toolName: string, args: Record<string, unknown>): boolean => {
-      // Already auto-approved this session?
-      if (autoApprovedTools.current.has(toolName)) return false;
-
-      // Auto mode: only dangerous git and cwd-external writes need approval
-      if (config.approval === 'auto') {
-        if (toolName === 'run_command') {
-          const cmd = (args.command as string) || '';
-          if (DANGEROUS_GIT.test(cmd.trim())) return true;
-          if (READONLY_GIT.test(cmd.trim())) return false;
-          // Non-readonly shell commands in auto mode: still approve
-          return true;
-        }
-        // write_file / edit_file in auto mode: approve if path is outside cwd
-        if (WRITE_TOOLS.has(toolName)) {
-          const path = (args.path as string) || '';
-          const absPath = path.startsWith('/') || /^[A-Z]:/i.test(path) ? path : undefined;
-          if (absPath) {
-            // Absolute path — check if outside cwd
-            const { resolve: pathResolve } = require('node:path');
-            const cwd = process.cwd();
-            const resolved = pathResolve(absPath);
-            if (!resolved.startsWith(cwd)) return true;
-          }
-          return false;
-        }
-        return false;
-      }
-
-      // Safe mode: write tools + non-readonly run_command need approval
-      if (WRITE_TOOLS.has(toolName)) return true;
-      if (toolName === 'run_command') {
-        const cmd = (args.command as string) || '';
-        if (READONLY_GIT.test(cmd.trim())) return false;
-        return true;
-      }
-
-      // All mode: everything needs approval
-      return true;
-    },
-    [config.approval]
+    [config]
   );
 
   const commandCtx: CommandContext = {
@@ -138,6 +111,17 @@ export function App({ config, initialHistory, session, onExit }: AppProps) {
     return () => clearInterval(timer);
   }, []);
 
+  // --- Mode badge for status bar ---
+  const modeBadge = planMode
+    ? chalk.bgYellow.black(' PLAN MODE ')
+    : approvalMode === 'bypass'
+      ? chalk.bgRed.white(' ⚠ BYPASS ')
+      : approvalMode === 'auto-edit'
+        ? chalk.bgBlue.white(' AUTO-EDIT ')
+        : approvalMode === 'auto'
+          ? chalk.bgGreen.black(' AUTO ')
+          : chalk.bgCyan.black(' ASK ');
+
   // --- Input handling ---
   useInput((char, key) => {
     // Approval prompt takes priority
@@ -153,8 +137,17 @@ export function App({ config, initialHistory, session, onExit }: AppProps) {
         return;
       }
       if (char === 'a' || char === 'A' || char === '3') {
-        autoApprovedTools.current.add(pendingApproval.req.tool);
+        // Session auto-approve: add pattern to session set
+        const pattern = extractPatternKey(pendingApproval.req.tool, pendingApproval.req.args);
+        sessionAutoApproved.current.add(pattern);
+        sessionAutoApproved.current.add(pendingApproval.req.tool);
         pendingApproval.resolve(true);
+        setPendingApproval(null);
+        return;
+      }
+      if (char === 'p' || char === 'P' || char === '4') {
+        // Persist to config.permissions.allow
+        pendingApproval.resolve(true, true);
         setPendingApproval(null);
         return;
       }
@@ -177,6 +170,26 @@ export function App({ config, initialHistory, session, onExit }: AppProps) {
       if (key.ctrl && char === 'l') {
         console.clear();
         return;
+      }
+      return;
+    }
+
+    // Shift+Tab or Ctrl+P: cycle modes (ask -> auto-edit -> auto -> plan -> ask)
+    // bypass is NOT in the cycle
+    if ((key.shift && key.tab) || (key.ctrl && char === 'p')) {
+      if (planMode) {
+        // Exit plan mode, go to first non-plan mode
+        setPlanMode(false);
+        setApprovalMode('ask');
+      } else {
+        const currentIdx = MODE_CYCLE.indexOf(approvalMode);
+        const nextIdx = (currentIdx + 1) % (MODE_CYCLE.length + 1); // +1 for plan
+        if (nextIdx === MODE_CYCLE.length) {
+          setPlanMode(true);
+        } else {
+          setApprovalMode(MODE_CYCLE[nextIdx]);
+          setPlanMode(false);
+        }
       }
       return;
     }
@@ -239,7 +252,7 @@ export function App({ config, initialHistory, session, onExit }: AppProps) {
       try {
         saveSession(session);
       } catch {
-        // Non-fatal: session save failure shouldn't crash the app
+        // Non-fatal
       }
     },
     [session, currentProvider, currentModel]
@@ -293,10 +306,11 @@ export function App({ config, initialHistory, session, onExit }: AppProps) {
     try {
       const newHistory = await agent.run(expandedText, history, {
         requestApproval,
-        needsApproval,
         undo: undoManager.current,
         currentProvider,
         currentModel,
+        runtimeState,
+        sessionAutoApproved: sessionAutoApproved.current,
       });
       setHistory(newHistory);
       saveCurrentSession(newHistory);
@@ -327,19 +341,19 @@ export function App({ config, initialHistory, session, onExit }: AppProps) {
             {msg.role === 'user' && (
               <Text>
                 <Text color="cyan">You: </Text>
-                {msg.content}
+                {typeof msg.content === 'string' ? msg.content : '[content]'}
               </Text>
             )}
             {msg.role === 'assistant' && (
               <Text>
                 <Text color="green">Agent: </Text>
-                {msg.content}
+                {typeof msg.content === 'string' ? msg.content : '[content]'}
               </Text>
             )}
             {msg.role === 'tool' && (
               <Text dimColor>
-                [{msg.name}] {msg.content.slice(0, 100)}
-                {msg.content.length > 100 ? '...' : ''}
+                [{msg.name}] {typeof msg.content === 'string' ? msg.content.slice(0, 100) : '[content]'}
+                {typeof msg.content === 'string' && msg.content.length > 100 ? '...' : ''}
               </Text>
             )}
           </Box>
@@ -373,20 +387,22 @@ export function App({ config, initialHistory, session, onExit }: AppProps) {
           <Text>
             <Text color="green">y</Text> — Allow once{'  '}
             <Text color="red">n</Text> — Deny{'  '}
-            <Text color="cyan">a</Text> — Auto-approve for session{'  '}
+            <Text color="cyan">a</Text> — Session allow{'  '}
+            <Text color="magenta">p</Text> — Save to config{'  '}
             <Text dimColor>Esc — Deny</Text>
           </Text>
         </Box>
       )}
 
-      {/* Status line */}
-      {statusLine && !pendingApproval && (
-        <Box paddingLeft={1}>
-          <Text color="yellow" dimColor>
-            {statusLine}
-          </Text>
-        </Box>
-      )}
+      {/* Status bar with mode badge */}
+      <Box paddingLeft={1} paddingRight={1}>
+        <Text>{modeBadge}</Text>
+        <Text> </Text>
+        <Text dimColor>{currentProvider}/{currentModel}</Text>
+        {statusLine && !pendingApproval && (
+          <Text> <Text color="yellow" dimColor>{statusLine}</Text></Text>
+        )}
+      </Box>
 
       {/* Input line */}
       {!pendingApproval && (
@@ -400,7 +416,7 @@ export function App({ config, initialHistory, session, onExit }: AppProps) {
       {/* Help hint */}
       <Box paddingLeft={1}>
         <Text dimColor>
-          /help for commands · @file to attach · !cmd for shell · Esc to abort · Ctrl+L to clear
+          /help · @file · !cmd · Esc abort · Ctrl+L clear · Shift+Tab or Ctrl+P cycle mode
         </Text>
       </Box>
     </Box>

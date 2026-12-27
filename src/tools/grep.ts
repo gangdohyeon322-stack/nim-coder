@@ -29,7 +29,7 @@ export const grepTool: ToolDefinition = {
     },
     required: ['pattern', 'path'],
   },
-  safe: true,
+  metadata: { readOnly: true, risk: 'none', source: 'builtin' },
 
   async execute(args: Record<string, unknown>): Promise<string> {
     const pattern = args.pattern as string;

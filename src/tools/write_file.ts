@@ -22,6 +22,7 @@ export const writeFileTool: ToolDefinition = {
     },
     required: ['path', 'content'],
   },
+  metadata: { readOnly: false, risk: 'low', source: 'builtin' },
 
   async execute(args: Record<string, unknown>, ctx): Promise<string> {
     const path = args.path as string;
@@ -54,7 +55,7 @@ export const writeFileTool: ToolDefinition = {
 
     // Approval with diff preview (handled by agent.ts via needsApproval,
     // but we also provide the preview here for the approval request)
-    if (ctx.requestApproval && ctx.approvalMode !== 'auto') {
+    if (ctx.requestApproval && ctx.runtimeState.approvalMode !== 'auto') {
       let preview: string;
       if (existingContent) {
         const diff = computeDiff(existingContent, content);

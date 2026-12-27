@@ -5,7 +5,7 @@ import { loadConfig, getApiKey } from '../src/config.ts';
 test('loadConfig returns defaults when no file exists', () => {
   const config = loadConfig();
   assert.strictEqual(config.activeProfile, 'nim');
-  assert.strictEqual(config.approval, 'safe');
+  assert.strictEqual(config.approval, 'ask');
   assert.strictEqual(config.maxTurns, 20);
 });
 

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
+import type { ApprovalMode, HookConfig } from './types.ts';
 
 export interface ProviderConfig {
   apiKeyEnv: string;
@@ -17,24 +18,54 @@ export interface AgentModelConfig {
   model: string;
 }
 
+export interface PermissionsConfig {
+  allow?: string[];
+  ask?: string[];
+  deny?: string[];
+}
+
+export interface McpServerConfig {
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+  enabled?: boolean;
+  allow?: string[];
+  block?: string[];
+  timeoutMs?: number;
+}
+
+export interface WebFetchConfig {
+  allowDomains?: string[];
+  blockDomains?: string[];
+}
+
 export type Language = 'auto' | 'en' | 'ko';
 
 export interface NimCoderConfig {
   providers: Record<string, ProviderConfig>;
   profiles: Record<string, ProfileConfig>;
   activeProfile: string;
-  model?: string; // overrides activeProfile's model
+  model?: string;
   fallbackModels: string[];
   agentModels: Record<string, AgentModelConfig>;
   agentModelsFallback?: 'main' | 'error';
   providerConcurrency: Record<string, number>;
   language?: Language;
-  approval: 'safe' | 'all' | 'auto';
+  approval: ApprovalMode;
   systemPrompt?: string;
   maxTurns: number;
   maxSubagents: number;
   timeoutMs: number;
   maxOutputBytes: number;
+
+  // New fields
+  permissions?: PermissionsConfig;
+  hooks?: HookConfig;
+  mcpServers?: Record<string, McpServerConfig>;
+  webFetch?: WebFetchConfig;
+  enablePromptCaching?: boolean;
+  contextWindow?: number;
+  maxImageBytes?: number;
 }
 
 const DEFAULT_CONFIG: NimCoderConfig = {
@@ -55,11 +86,14 @@ const DEFAULT_CONFIG: NimCoderConfig = {
   agentModelsFallback: 'main',
   providerConcurrency: { nim: 2, anthropic: 2, openai: 2, litellm: 4 },
   language: 'auto',
-  approval: 'safe',
+  approval: 'ask',
   maxTurns: 20,
   maxSubagents: 2,
   timeoutMs: 60000,
   maxOutputBytes: 16384,
+  enablePromptCaching: true,
+  contextWindow: 128000,
+  maxImageBytes: 5 * 1024 * 1024,
 };
 
 function getConfigDir(): string {
@@ -68,6 +102,21 @@ function getConfigDir(): string {
 
 function getConfigPath(): string {
   return join(getConfigDir(), 'config.json');
+}
+
+/**
+ * Normalize legacy approval mode values for backward compatibility.
+ * 'safe' and 'all' both map to 'ask'.
+ */
+function normalizeApprovalMode(value: unknown): ApprovalMode {
+  if (value === 'safe' || value === 'all') {
+    console.warn(`⚠ Config: approval "${value}" is deprecated, using "ask" instead.`);
+    return 'ask';
+  }
+  if (value === 'ask' || value === 'auto-edit' || value === 'auto' || value === 'bypass') {
+    return value;
+  }
+  return 'ask';
 }
 
 export function loadConfig(cliOverrides: Partial<NimCoderConfig> = {}): NimCoderConfig {
@@ -100,9 +149,17 @@ export function loadConfig(cliOverrides: Partial<NimCoderConfig> = {}): NimCoder
     ...cliOverrides,
   };
 
+  // Normalize legacy approval mode
+  merged.approval = normalizeApprovalMode(fileConfig.approval ?? cliOverrides.approval ?? DEFAULT_CONFIG.approval);
+
   return merged;
 }
 
+/**
+ * Save config to disk. Only serializes config structure — never reads
+ * process.env values into the file. API keys are referenced by env var
+ * name only (apiKeyEnv field). This prevents secret leakage.
+ */
 export function saveConfig(config: NimCoderConfig): void {
   const dir = getConfigDir();
   if (!existsSync(dir)) {
@@ -110,7 +167,34 @@ export function saveConfig(config: NimCoderConfig): void {
   }
   const path = getConfigPath();
   const tmpPath = `${path}.tmp-${Date.now()}`;
-  writeFileSync(tmpPath, JSON.stringify(config, null, 2), 'utf-8');
+
+  // Serialize only the config structure — no env var values
+  const serializable = {
+    providers: config.providers,
+    profiles: config.profiles,
+    activeProfile: config.activeProfile,
+    model: config.model,
+    fallbackModels: config.fallbackModels,
+    agentModels: config.agentModels,
+    agentModelsFallback: config.agentModelsFallback,
+    providerConcurrency: config.providerConcurrency,
+    language: config.language,
+    approval: config.approval,
+    systemPrompt: config.systemPrompt,
+    maxTurns: config.maxTurns,
+    maxSubagents: config.maxSubagents,
+    timeoutMs: config.timeoutMs,
+    maxOutputBytes: config.maxOutputBytes,
+    permissions: config.permissions,
+    hooks: config.hooks,
+    mcpServers: config.mcpServers,
+    webFetch: config.webFetch,
+    enablePromptCaching: config.enablePromptCaching,
+    contextWindow: config.contextWindow,
+    maxImageBytes: config.maxImageBytes,
+  };
+
+  writeFileSync(tmpPath, JSON.stringify(serializable, null, 2), 'utf-8');
   renameSync(tmpPath, path);
 }
 

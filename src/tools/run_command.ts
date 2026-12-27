@@ -31,6 +31,7 @@ export const runCommandTool: ToolDefinition = {
     },
     required: ['command'],
   },
+  metadata: { readOnly: false, risk: 'high', source: 'builtin' },
 
   async execute(args: Record<string, unknown>, ctx): Promise<string> {
     const command = args.command as string;
@@ -56,7 +57,7 @@ export const runCommandTool: ToolDefinition = {
       needsApproval = true;
     } else if (!isReadonly) {
       // Non-readonly commands need approval unless in auto mode
-      needsApproval = ctx.approvalMode !== 'auto';
+      needsApproval = ctx.runtimeState.approvalMode !== 'auto';
     }
 
     if (needsApproval && ctx.requestApproval) {

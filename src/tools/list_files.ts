@@ -14,7 +14,7 @@ export const listFilesTool: ToolDefinition = {
       },
     },
   },
-  safe: true,
+  metadata: { readOnly: true, risk: 'none', source: 'builtin' },
 
   async execute(args: Record<string, unknown>): Promise<string> {
     const path = (args.path as string) || process.cwd();

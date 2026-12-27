@@ -27,6 +27,7 @@ export const editFileTool: ToolDefinition = {
     },
     required: ['path', 'old_string', 'new_string'],
   },
+  metadata: { readOnly: false, risk: 'low', source: 'builtin' },
 
   async execute(args: Record<string, unknown>, ctx): Promise<string> {
     const path = args.path as string;
@@ -78,7 +79,7 @@ export const editFileTool: ToolDefinition = {
       normalizedContent.slice(firstIndex + normalizedOld.length);
 
     // Request approval for write operations
-    const needsApproval = ctx.approvalMode !== 'auto';
+    const needsApproval = ctx.runtimeState.approvalMode !== 'auto';
     if (needsApproval && ctx.requestApproval) {
       // Build a preview diff
       const { computeDiff, renderDiff } = await import('../diff.ts');

@@ -146,7 +146,11 @@ export class SubagentPool {
 
       // Extract final assistant message as summary
       const finalMessage = [...history].reverse().find((m) => m.role === 'assistant' && m.content);
-      const summary = finalMessage?.content || '(no summary produced)';
+      const summary = finalMessage
+        ? (typeof finalMessage.content === 'string'
+            ? finalMessage.content
+            : finalMessage.content.filter((b): b is { type: 'text'; text: string } => b.type === 'text').map((b) => b.text).join(''))
+        : '(no summary produced)';
 
       onEvent?.({ type: 'subagentEnd', id: agentId, status: 'done' });
       return { summary, status: 'done' };
@@ -166,7 +170,11 @@ export class SubagentPool {
           });
           const history = await fallbackAgent.run(input.task, []);
           const finalMessage = [...history].reverse().find((m) => m.role === 'assistant' && m.content);
-          const summary = finalMessage?.content || '(no summary produced)';
+          const summary = finalMessage
+            ? (typeof finalMessage.content === 'string'
+                ? finalMessage.content
+                : finalMessage.content.filter((b): b is { type: 'text'; text: string } => b.type === 'text').map((b) => b.text).join(''))
+            : '(no summary produced)';
 
           onEvent?.({ type: 'subagentEnd', id: agentId, status: 'done' });
           return {

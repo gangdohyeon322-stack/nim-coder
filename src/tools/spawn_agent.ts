@@ -36,6 +36,7 @@ export const spawnAgentTool: ToolDefinition = {
     },
     required: ['task'],
   },
+  metadata: { readOnly: false, risk: 'high', source: 'builtin' },
 
   async execute(args: Record<string, unknown>, ctx): Promise<string> {
     const input: SpawnAgentInput = {

@@ -145,6 +145,14 @@ class AnthropicProvider implements Provider {
     ];
   }
 
+  private extractText(content: string | import('../types.ts').ContentBlock[]): string {
+    if (typeof content === 'string') return content;
+    return content
+      .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+      .map((b) => b.text)
+      .join('');
+  }
+
   private convertMessages(messages: ChatRequest['messages']): {
     system: string | undefined;
     messages: Anthropic.MessageParam[];
@@ -153,23 +161,25 @@ class AnthropicProvider implements Provider {
     const converted: Anthropic.MessageParam[] = [];
 
     for (const msg of messages) {
+      const text = this.extractText(msg.content);
+
       if (msg.role === 'system') {
-        system = msg.content;
+        system = text;
         continue;
       }
 
       if (msg.role === 'user') {
         converted.push({
           role: 'user',
-          content: msg.content,
+          content: text,
         });
         continue;
       }
 
       if (msg.role === 'assistant') {
         const content: Anthropic.ContentBlockParam[] = [];
-        if (msg.content) {
-          content.push({ type: 'text', text: msg.content });
+        if (text) {
+          content.push({ type: 'text', text });
         }
         if (msg.toolCalls) {
           for (const tc of msg.toolCalls) {
@@ -195,7 +205,7 @@ class AnthropicProvider implements Provider {
             {
               type: 'tool_result',
               tool_use_id: msg.toolCallId || '',
-              content: msg.content,
+              content: text,
             },
           ],
         });

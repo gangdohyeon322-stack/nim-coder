@@ -4,10 +4,18 @@
   "description": "Multi-provider terminal coding agent (NVIDIA NIM / Anthropic / OpenAI / LiteLLM)",
   "type": "module",
   "bin": {
-    "nim-coder": "./src/index.ts"
+    "nim-coder": "./dist/index.js"
   },
+  "files": [
+    "dist/",
+    "README.md",
+    "LICENSE",
+    "config.example.json"
+  ],
   "scripts": {
     "start": "tsx src/index.ts",
+    "build": "tsc",
+    "prepublishOnly": "npm run build",
     "test": "node --import tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
