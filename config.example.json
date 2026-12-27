@@ -1,0 +1,33 @@
+{
+  "providers": {
+    "anthropic": { "apiKeyEnv": "ANTHROPIC_API_KEY" },
+    "openai": { "apiKeyEnv": "OPENAI_API_KEY" },
+    "nim": { "apiKeyEnv": "NVAPI_KEY", "baseURL": "https://integrate.api.nvidia.com/v1" },
+    "litellm": { "apiKeyEnv": "LITELLM_API_KEY", "baseURL": "http://localhost:4000/v1" }
+  },
+  "profiles": {
+    "claude": { "provider": "anthropic", "model": "claude-sonnet-4-5" },
+    "gpt": { "provider": "openai", "model": "gpt-4o" },
+    "nim": { "provider": "nim", "model": "meta/llama-3.1-70b-instruct" }
+  },
+  "activeProfile": "nim",
+  "fallbackModels": [],
+  "agentModels": {
+    "explore": { "provider": "nim", "model": "meta/llama-3.1-8b-instruct" },
+    "coder": { "provider": "anthropic", "model": "claude-sonnet-4-5" },
+    "reviewer": { "provider": "openai", "model": "gpt-4o" }
+  },
+  "agentModelsFallback": "main",
+  "providerConcurrency": {
+    "nim": 2,
+    "anthropic": 2,
+    "openai": 2,
+    "litellm": 4
+  },
+  "language": "auto",
+  "approval": "safe",
+  "maxTurns": 20,
+  "maxSubagents": 2,
+  "timeoutMs": 60000,
+  "maxOutputBytes": 16384
+}
