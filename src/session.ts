@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync, readdirSync, renameSync, mkdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
-import type { InternalMessage } from './types.ts';
+import type { InternalMessage, ContentBlock, ImageBlock } from './types.ts';
 
 export interface Session {
   id: string;
@@ -39,13 +39,83 @@ export function createSession(provider: string, model: string, cwd: string): Ses
   };
 }
 
+/**
+ * Strip base64 data from ImageBlocks before serializing to session JSON.
+ * Replaces base64 with a filePath marker so --resume can reload from disk.
+ */
+function stripImageBase64(messages: InternalMessage[]): InternalMessage[] {
+  return messages.map((msg) => {
+    if (typeof msg.content === 'string') return msg;
+
+    const strippedBlocks = msg.content.map((block): ContentBlock => {
+      if (block.type === 'image') {
+        // Keep filePath and mediaType, drop base64
+        return {
+          type: 'image',
+          mediaType: block.mediaType,
+          base64: '', // Empty — will be reloaded from filePath on resume
+          filePath: block.filePath,
+        };
+      }
+      return block;
+    });
+
+    return { ...msg, content: strippedBlocks };
+  });
+}
+
+/**
+ * Reload image base64 data from filePath for blocks that have empty base64.
+ * Returns the message with images reloaded, or a marker message if file is missing.
+ */
+function reloadImageBlocks(messages: InternalMessage[]): InternalMessage[] {
+  return messages.map((msg) => {
+    if (typeof msg.content === 'string') return msg;
+
+    const reloadedBlocks = msg.content.map((block): ContentBlock => {
+      if (block.type === 'image' && block.filePath && !block.base64) {
+        try {
+          if (existsSync(block.filePath)) {
+            const buffer = readFileSync(block.filePath);
+            return {
+              ...block,
+              base64: buffer.toString('base64'),
+            };
+          } else {
+            // File missing — return a text marker instead
+            return {
+              type: 'text',
+              text: `[Image file not found: ${block.filePath}. Please re-attach with @image ${block.filePath}]`,
+            };
+          }
+        } catch {
+          return {
+            type: 'text',
+            text: `[Failed to reload image: ${block.filePath}]`,
+          };
+        }
+      }
+      return block;
+    });
+
+    return { ...msg, content: reloadedBlocks };
+  });
+}
+
 export function saveSession(session: Session): void {
   const dir = ensureSessionsDir();
   const path = join(dir, `${session.id}.json`);
   const tmpPath = `${path}.tmp-${Date.now()}`;
 
   session.updatedAt = new Date().toISOString();
-  writeFileSync(tmpPath, JSON.stringify(session, null, 2), 'utf-8');
+
+  // Strip base64 from images before saving
+  const saveData = {
+    ...session,
+    messages: stripImageBase64(session.messages),
+  };
+
+  writeFileSync(tmpPath, JSON.stringify(saveData, null, 2), 'utf-8');
   renameSync(tmpPath, path);
 }
 
@@ -55,7 +125,12 @@ export function loadSession(id: string): Session | null {
 
   try {
     const raw = readFileSync(path, 'utf-8');
-    return JSON.parse(raw) as Session;
+    const session = JSON.parse(raw) as Session;
+
+    // Reload image base64 data from filePath
+    session.messages = reloadImageBlocks(session.messages);
+
+    return session;
   } catch {
     console.warn(`⚠ Session "${id}" corrupted, starting fresh.`);
     return null;

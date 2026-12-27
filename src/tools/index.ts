@@ -7,6 +7,7 @@ import { runCommandTool } from './run_command.ts';
 import { thinkTool } from './think.ts';
 import { spawnAgentTool } from './spawn_agent.ts';
 import { editFileTool } from './edit_file.ts';
+import { webFetchTool } from './web_fetch.ts';
 
 export interface ToolRegistry {
   tools: Map<string, ToolDefinition>;
@@ -20,7 +21,7 @@ export function createToolRegistry(): ToolRegistry {
   const tools = new Map<string, ToolDefinition>();
 
   // Register all tools
-  const allTools = [readFileTool, writeFileTool, editFileTool, listFilesTool, grepTool, runCommandTool, thinkTool, spawnAgentTool];
+  const allTools = [readFileTool, writeFileTool, editFileTool, listFilesTool, grepTool, runCommandTool, thinkTool, spawnAgentTool, webFetchTool];
   for (const tool of allTools) {
     tools.set(tool.name, tool);
   }
@@ -52,4 +53,4 @@ export function createToolRegistry(): ToolRegistry {
 }
 
 // Re-export individual tools
-export { readFileTool, writeFileTool, editFileTool, listFilesTool, grepTool, runCommandTool, thinkTool, spawnAgentTool };
+export { readFileTool, writeFileTool, editFileTool, listFilesTool, grepTool, runCommandTool, thinkTool, spawnAgentTool, webFetchTool };
