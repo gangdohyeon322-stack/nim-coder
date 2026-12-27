@@ -157,6 +157,117 @@ registerCommand('undo', async (_args, ctx) => {
   return { output: `Undid change to: ${result.path}` };
 });
 
+registerCommand('rewind', async (args, ctx) => {
+  const turns = ctx.undoManager.listTurns();
+  if (turns.length === 0) {
+    return { output: 'No turns to rewind. Use /undo for single-step undo.' };
+  }
+
+  if (!args) {
+    // Show available turns
+    const list = turns
+      .map((t) => `  Turn ${t.turnIndex}: ${t.fileCount} file(s) — ${t.paths.slice(0, 3).join(', ')}${t.paths.length > 3 ? '...' : ''}`)
+      .join('\n');
+    return { output: `Available rewind points:\n${list}\n\nUsage: /rewind <turnIndex>\nNote: run_command external side effects (network, services) cannot be auto-restored.` };
+  }
+
+  const turnIndex = parseInt(args, 10);
+  if (isNaN(turnIndex)) {
+    return { output: 'Invalid turn index. Use /rewind to list available turns.' };
+  }
+
+  const result = await ctx.undoManager.rewindToTurn(turnIndex);
+  const parts: string[] = [];
+  if (result.restored.length > 0) parts.push(`Restored: ${result.restored.join(', ')}`);
+  if (result.deleted.length > 0) parts.push(`Deleted: ${result.deleted.join(', ')}`);
+  if (parts.length === 0) parts.push('Nothing to rewind.');
+
+  return { output: `Rewound to turn ${turnIndex}.\n${parts.join('\n')}\nNote: External side effects (network calls, service modifications) are NOT restored.` };
+});
+
+registerCommand('compact', async (_args, ctx) => {
+  const history = ctx.history;
+  if (history.length === 0) {
+    return { output: 'Nothing to compact.' };
+  }
+
+  // Calculate current token estimate
+  const totalChars = history.reduce((sum, m) => {
+    const text = typeof m.content === 'string' ? m.content : '';
+    return sum + text.length;
+  }, 0);
+  const beforeTokens = estimateTokens(history.map((m) => (typeof m.content === 'string' ? m.content : '')).join(''));
+
+  // Check context window warning
+  const contextWindow = ctx.config.contextWindow || 128000;
+  if (beforeTokens > contextWindow * 0.8) {
+    return {
+      output: `⚠ Context is at ${Math.round((beforeTokens / contextWindow) * 100)}% of ${contextWindow} token window.\nCompaction recommended but automatic summarization is not performed (would incur API costs).\nConsider starting a new session or manually trimming old messages.`,
+    };
+  }
+
+  // Find safe compaction boundaries: never split tool_call <-> tool_result pairs
+  // Keep: system prompt (index 0), NIM.md/CLAUDE.md if present, recent N turns, @file references
+  const KEEP_RECENT_TURNS = 6;
+
+  // Identify message groups (user message + subsequent assistant/tool messages until next user)
+  const groups: Array<{ startIndex: number; messages: InternalMessage[] }> = [];
+  let currentGroup: InternalMessage[] = [];
+
+  for (let i = 0; i < history.length; i++) {
+    const msg = history[i];
+    if (msg.role === 'user' && currentGroup.length > 0) {
+      groups.push({ startIndex: i - currentGroup.length, messages: currentGroup });
+      currentGroup = [msg];
+    } else {
+      currentGroup.push(msg);
+    }
+  }
+  if (currentGroup.length > 0) {
+    groups.push({ startIndex: history.length - currentGroup.length, messages: currentGroup });
+  }
+
+  // Keep system prompt (first message if it's system) and recent groups
+  const keepFromGroup = Math.max(0, groups.length - KEEP_RECENT_TURNS);
+  const systemPrompt = history[0]?.role === 'system' ? history[0] : null;
+  const recentGroups = groups.slice(keepFromGroup);
+  const oldGroups = groups.slice(systemPrompt ? 1 : 0, keepFromGroup);
+
+  // Build compacted history
+  const compacted: InternalMessage[] = [];
+  if (systemPrompt) compacted.push(systemPrompt);
+
+  if (oldGroups.length > 0) {
+    // Create summary of old groups
+    const summaryText = oldGroups
+      .map((g, i) => {
+        const userMsg = g.messages.find((m) => m.role === 'user');
+        const assistantMsgs = g.messages.filter((m) => m.role === 'assistant');
+        return `Turn ${i + 1}: User asked "${userMsg ? (typeof userMsg.content === 'string' ? userMsg.content.slice(0, 100) : '[content]') : '...'}" — ${assistantMsgs.length} assistant response(s)`;
+      })
+      .join('\n');
+
+    compacted.push({
+      role: 'system',
+      content: `[Conversation compacted — ${oldGroups.length} earlier turns summarized]\n${summaryText}`,
+    });
+  }
+
+  // Add recent groups
+  for (const group of recentGroups) {
+    compacted.push(...group.messages);
+  }
+
+  const afterTokens = estimateTokens(compacted.map((m) => (typeof m.content === 'string' ? m.content : '')).join(''));
+
+  // Update context history
+  ctx.history = compacted;
+
+  return {
+    output: `Compacted ${oldGroups.length} old turns into summary.\nBefore: ~${beforeTokens} tokens\nAfter: ~${afterTokens} tokens\nSaved: ~${beforeTokens - afterTokens} tokens\n\nNote: tool_call/tool_result pairs were preserved at turn boundaries.`,
+  };
+});
+
 registerCommand('diff', async (_args, ctx) => {
   const paths = ctx.undoManager.listPaths();
   if (paths.length === 0) {

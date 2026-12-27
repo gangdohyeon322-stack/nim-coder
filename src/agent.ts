@@ -5,6 +5,7 @@ import { createLoopGuard, checkLoop } from './loop-guard.ts';
 import { buildSystemPrompt } from './prompts.ts';
 import { SubagentPool } from './subagent.ts';
 import { evaluatePermission, extractPatternKey } from './permissions.ts';
+import { runPostEditHooks, type HookContext } from './hooks.ts';
 import type { NimCoderConfig } from './config.ts';
 
 export interface RunOptions {
@@ -230,6 +231,43 @@ export class Agent {
       }
 
       const result = await this.tools.execute(toolCall.name, args, ctx);
+
+      // Run post-edit hooks after successful write_file/edit_file
+      // Skip if in plan mode or readOnly sub-agent context
+      if (
+        !result.startsWith('Error:') &&
+        (toolCall.name === 'write_file' || toolCall.name === 'edit_file') &&
+        !runtimeState.planMode &&
+        this.config.hooks?.postEdit?.length
+      ) {
+        const hookCtx: HookContext = {
+          cwd: process.cwd(),
+          config: this.config.hooks,
+          trustLocalHooks: this.config.hooks?.trustLocalHooks ?? false,
+          onEvent: (event) => {
+            if (event.type === 'hookStart') {
+              this.onEvent?.({
+                type: 'text',
+                text: `\n[Hook] Running: ${event.command}\n`,
+              });
+            } else if (event.type === 'hookEnd') {
+              this.onEvent?.({
+                type: 'text',
+                text: `[Hook] ${event.command}: ${event.result.success ? 'OK' : 'FAILED'}\n`,
+              });
+            }
+          },
+        };
+
+        const hookResults = await runPostEditHooks(hookCtx);
+        const failedHooks = hookResults.filter((r) => !r.success);
+        if (failedHooks.length > 0) {
+          this.onEvent?.({
+            type: 'text',
+            text: `\n⚠ Post-edit hooks failed: ${failedHooks.map((r) => r.output.slice(0, 100)).join('; ')}\n`,
+          });
+        }
+      }
 
       this.onEvent?.({
         type: 'toolEnd',

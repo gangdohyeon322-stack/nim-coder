@@ -10,7 +10,7 @@ export interface Provider {
 }
 
 export interface ProviderFactory {
-  (config: ProviderConfig, apiKey: string): Provider;
+  (config: ProviderConfig, apiKey: string, options?: { enablePromptCaching?: boolean }): Provider;
 }
 
 const factories: Record<string, ProviderFactory> = {};
@@ -21,7 +21,8 @@ export function registerProvider(name: string, factory: ProviderFactory): void {
 
 export function createProvider(
   name: string,
-  providers: Record<string, ProviderConfig>
+  providers: Record<string, ProviderConfig>,
+  options?: { enablePromptCaching?: boolean }
 ): Provider {
   const factory = factories[name];
   if (!factory) {
@@ -38,7 +39,7 @@ export function createProvider(
     throw new Error(`API key not found for provider "${name}" (env: ${config.apiKeyEnv})`);
   }
 
-  return factory(config, apiKey);
+  return factory(config, apiKey, options);
 }
 
 // Note: Adapters register themselves via registerProvider() when imported.

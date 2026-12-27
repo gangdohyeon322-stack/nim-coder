@@ -7,12 +7,14 @@ class AnthropicProvider implements Provider {
   name = 'anthropic';
   supportsTools = true;
   private client: Anthropic;
+  private enablePromptCaching: boolean;
 
-  constructor(config: ProviderConfig, apiKey: string) {
+  constructor(config: ProviderConfig, apiKey: string, enablePromptCaching: boolean = true) {
     this.client = new Anthropic({
       apiKey,
       baseURL: config.baseURL,
     });
+    this.enablePromptCaching = enablePromptCaching;
   }
 
   async chat(req: ChatRequest): Promise<ChatResult> {
@@ -23,12 +25,37 @@ class AnthropicProvider implements Provider {
       input_schema: t.parameters as Anthropic.Tool.InputSchema,
     }));
 
+    // Apply prompt caching: cache system prompt and last tool definition
+    // Anthropic SDK accepts system as string or array of text blocks with cache_control
+    const cachedSystem = this.enablePromptCaching && system
+      ? [
+          {
+            type: 'text' as const,
+            text: system,
+            cache_control: { type: 'ephemeral' as const },
+          },
+        ]
+      : system;
+
+    // Cache the last tool if caching is enabled
+    const cachedTools = this.enablePromptCaching && tools && tools.length > 0
+      ? tools.map((tool, idx) => {
+          if (idx === tools.length - 1) {
+            return {
+              ...tool,
+              cache_control: { type: 'ephemeral' as const },
+            };
+          }
+          return tool;
+        })
+      : tools;
+
     const response = await this.client.messages.create({
       model: req.model,
       max_tokens: req.maxTokens || 4096,
-      system,
+      system: cachedSystem as string | Anthropic.TextBlockParam[],
       messages,
-      tools,
+      tools: cachedTools as Anthropic.Tool[] | undefined,
     });
 
     const toolCalls: ToolCall[] = [];
@@ -217,4 +244,6 @@ class AnthropicProvider implements Provider {
   }
 }
 
-registerProvider('anthropic', (config, apiKey) => new AnthropicProvider(config, apiKey));
+registerProvider('anthropic', (config, apiKey, options) =>
+  new AnthropicProvider(config, apiKey, options?.enablePromptCaching ?? true)
+);

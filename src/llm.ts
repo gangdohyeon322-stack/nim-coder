@@ -23,7 +23,9 @@ export class LLMClient {
     this.config = options.config;
     this.onEvent = options.onEvent;
     this.signal = options.signal;
-    this.provider = createProvider(options.provider, options.config.providers);
+    this.provider = createProvider(options.provider, options.config.providers, {
+      enablePromptCaching: options.config.enablePromptCaching ?? true,
+    });
   }
 
   async chat(req: Omit<ChatRequest, 'model'> & { model?: string }): Promise<ChatResult> {
